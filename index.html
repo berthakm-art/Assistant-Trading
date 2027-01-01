@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Assistant Trading - Analyse & Risque</title>
-  <script src="https://unpkg.com"></script>
+  <script src="https://jsdelivr.net"></script>
   <style>
     body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 15px; }
     .container { max-width: 1000px; margin: auto; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .card { background: #1e293b; padding: 12px; border-radius: 8px; border: 1px solid #334155; }
     .card h3 { margin: 0 0 6px 0; font-size: 12px; color: #94a3b8; text-transform: uppercase; }
     .value { font-size: 18px; font-weight: bold; }
@@ -20,7 +20,7 @@
     #chart { height: 320px; width: 100%; border-radius: 8px; overflow: hidden; margin-bottom: 16px; }
     .panel { background: #1e293b; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 16px; }
     .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
-    .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 120px; }
+    .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 110px; }
     .field label { font-size: 11px; color: #94a3b8; }
     input, select, button { padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: white; font-size: 14px; }
     button { background: #3b82f6; border: none; cursor: pointer; font-weight: bold; }
@@ -73,7 +73,7 @@
     <div class="grid">
       <div class="card">
         <h3>Prix Actuel</h3>
-        <div id="price" class="value">--</div>
+        <div id="price" class="value">Chargement...</div>
         <span id="atrDisplay" class="sub">ATR(14) : --</span>
       </div>
       <div class="card">
@@ -123,10 +123,11 @@
   </div>
 
   <script>
-    let chart, candleSeries, sma20Series;
+    let chart = null, candleSeries = null, sma20Series = null;
     let currentPrice = 0, currentATR = 0;
 
     function initChart() {
+      if (typeof LightweightCharts === 'undefined') return;
       const container = document.getElementById('chart');
       chart = LightweightCharts.createChart(container, {
         layout: { background: { color: '#1e293b' }, textColor: '#cbd5e1' },
@@ -192,21 +193,21 @@
       const totalPositionUsd = qtyToBuy * currentPrice;
       const expectedProfitUsd = maxLossUsd * rrRatio;
 
-      document.getElementById('stopLoss').innerText = `$${stopLossPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+      document.getElementById('stopLoss').innerText = `$${stopLossPrice.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
       document.getElementById('slDistance').innerText = `-$${slDistance.toFixed(2)} (-${((slDistance / currentPrice) * 100).toFixed(2)}%)`;
-      document.getElementById('takeProfit').innerText = `$${takeProfitPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+      document.getElementById('takeProfit').innerText = `$${takeProfitPrice.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
       document.getElementById('tpDistance').innerText = `+$${tpDistance.toFixed(2)} (+${((tpDistance / currentPrice) * 100).toFixed(2)}%)`;
 
       document.getElementById('maxLossUsd').innerText = `-$${maxLossUsd.toFixed(2)}`;
       document.getElementById('positionQty').innerText = `${qtyToBuy.toFixed(5)}`;
-      document.getElementById('positionUsd').innerText = `$${totalPositionUsd.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+      document.getElementById('positionUsd').innerText = `$${totalPositionUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
       document.getElementById('expectedProfit').innerText = `+$${expectedProfitUsd.toFixed(2)}`;
     }
 
     async function loadData() {
       const symbol = document.getElementById('symbol').value;
       const interval = document.getElementById('interval').value;
-      const url = `https://binance.com{symbol}&interval=${interval}&limit=100`;
+      const url = `https://binance.vision{symbol}&interval=${interval}&limit=100`;
 
       try {
         const res = await fetch(url);
@@ -219,12 +220,12 @@
           close: parseFloat(d[4])
         }));
 
-        candleSeries.setData(candles);
         const sma20 = calculateSMA(candles, 20);
         const sma50 = calculateSMA(candles, 50);
-        sma20Series.setData(sma20);
+
+        if (candleSeries && sma20Series) {
+          candleSeries.setData(candles);
+          sma20Series.setData(sma20);
+        }
 
         const closes = candles.map(c => c.close);
-        currentPrice = closes[closes.length - 1];
-        currentATR = calculateATR(candles, 14);
-        const currentRSI = calculateRSI(closes, 14);
