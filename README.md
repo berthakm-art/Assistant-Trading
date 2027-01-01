@@ -1,16 +1,27 @@
 # Northstar Market Terminal
 
-Première version exploitable d'un terminal d'analyse multi-marchés. L'application n'envoie **aucun ordre** : les signaux, calculs et simulations sont des outils d'étude, jamais des recommandations.
+Application d'analyse financière multi-marchés. Les signaux, calculs et simulations sont des outils d'étude : l'application n'envoie aucun ordre et ne se connecte à aucun compte de courtage.
 
-## Contenu livré
+## Architecture
 
-- Frontend React + TypeScript + Vite, thème sombre responsive et graphiques TradingView Lightweight Charts.
-- API FastAPI séparée, avec connecteur de données publiques Binance Spot pour les chandeliers et cotations crypto.
-- Indicateurs SMA, EMA, RSI de Wilder, ATR de Wilder et MACD; valeurs indisponibles laissées à `null` pendant la période d'amorçage.
-- Signal heuristique BUY / SELL / WAIT qui expose ses critères et son score sans le présenter comme une probabilité validée.
-- Calcul de taille paramétrable (LONG/SHORT, multiplicateur, conversion de devise, frais, levier) avec validation des niveaux.
-- Backtest pédagogique SMA 20/50 exécuté à l'ouverture de la bougie suivante, avec frais et slippage simplifiés.
-- Marchés de démonstration listés sans cours lorsque le fournisseur est absent; favoris, journal de clôtures et alertes de prix conservés dans le navigateur.
+- `src/` : interface React + TypeScript + Vite, graphique TradingView Lightweight Charts.
+- `backend/app/providers/` : contrat commun, connecteurs, client HTTP avec cache/retry/limitation de requêtes et registre isolant les erreurs fournisseur.
+- `backend/app/market_catalog.py` : catégories, catalogue normalisé et validation des chandeliers OHLCV.
+- `backend/app/` : API FastAPI, indicateurs, analyse heuristique, calculs de risque, backtest et modèles SQLAlchemy.
+- `backend/migrations/` : migrations Alembic pour les trades, alertes, listes de surveillance, paramètres utilisateur et chandeliers historiques.
+
+## État des fournisseurs
+
+| Fournisseur | Marchés préparés | État dans cette version |
+| --- | --- | --- |
+| Binance Spot | Crypto Spot | Connecteur catalogue/cours/chandeliers public; sa disponibilité réelle dépend du réseau et de la région. Futures non intégrés. |
+| Twelve Data | Crypto, Forex, actions, matières premières, indices selon le catalogue fournisseur | Connecteur de recherche/candeliers; requiert `TWELVE_DATA_API_KEY`. La couverture, les fréquences, les limites, les droits et le forfait dépendent du compte et n'ont pas été validés sans clé. |
+| Obligations | Obligations et taux | Non connecté; le diagnostic indique `DISCONNECTED`, aucune donnée n'est simulée. |
+| Kraken, Coinbase, Finnhub, Polygon | Adaptateurs à venir | Pas d'adaptateur opérationnel. |
+
+Un statut `CONNECTED` confirme la connexion/diagnostic du fournisseur, pas la disponibilité de chaque symbole ni une cotation temps réel. Le catalogue est renseigné uniquement par les fournisseurs interrogés. Les cours absents restent nuls ou sont exclus; les erreurs ne sont pas remplacées par des valeurs fictives. Les chandeliers sont vérifiés pour OHLC, timestamps, trous de série et retard. Les diagnostics sont consultables via `GET /api/providers/diagnostics`; PostgreSQL via `GET /api/storage/diagnostics`.
+
+Les appels sont explicitement liés au fournisseur et à la catégorie choisis. Aucun basculement automatique n'est fait entre fournisseurs aux symboles, unités, licences et sessions potentiellement incompatibles. Le cache et la limitation de débit sont en mémoire et par processus, pas distribués; aucun flux WebSocket n'est fourni.
 
 ## Installation locale
 
@@ -21,18 +32,43 @@ npm install
 python -m venv .venv
 source .venv/bin/activate          # Windows : .venv\Scripts\activate
 pip install -r backend/requirements.txt
-cp .env.example .env               # facultatif
+cp .env.example .env
 ```
 
-Dans deux terminaux, lancer l'API puis l'interface :
+Ajouter la clé Twelve Data uniquement à l'environnement backend dans `.env` si un compte autorisé est disponible. Ne jamais placer cette clé dans le frontend ou dans un dépôt public. Laisser `DATABASE_URL` vide désactive le stockage PostgreSQL.
+
+Lancer l'API et l'interface dans deux terminaux :
 
 ```bash
-uvicorn app.main:app --app-dir backend --reload
+uvicorn app.main:app --app-dir backend --reload --env-file .env
 npm run dev
 ```
 
-Ouvrir l'URL Vite affichée (par défaut `http://localhost:5173`). La documentation OpenAPI est sur `http://127.0.0.1:8000/docs`. Le frontend transmet `/api` à FastAPI en développement.
-Si vous souhaitez charger les valeurs de `.env`, démarrez Uvicorn avec `--env-file .env` après avoir créé ce fichier à partir de `.env.example`.
+Ouvrir l'URL Vite (par défaut `http://localhost:5173`). OpenAPI : `http://127.0.0.1:8000/docs`. Le frontend transmet `/api` à FastAPI en développement.
+
+### PostgreSQL et migrations
+
+Configurer `DATABASE_URL` avec le pilote psycopg, par exemple `postgresql+psycopg://user:password@localhost:5432/northstar`, puis lancer :
+
+```bash
+cd backend
+../.venv/bin/alembic upgrade head
+```
+
+La connexion PostgreSQL, les migrations et les opérations CRUD du journal, des alertes et des favoris sont implémentées. L'interface conserve une copie locale de récupération et synchronise les données avec PostgreSQL lorsqu'il est connecté.
+Pour une instance locale avec Docker :
+
+```bash
+docker run --detach --name northstar-postgres \
+  -e POSTGRES_USER=northstar \
+  -e POSTGRES_PASSWORD=northstar-local \
+  -e POSTGRES_DB=northstar \
+  -p 5432:5432 postgres:16-alpine
+DATABASE_URL='postgresql+psycopg://northstar:northstar-local@127.0.0.1:5432/northstar' \
+  .venv/bin/alembic -c backend/alembic.ini upgrade head
+```
+
+Le backend expose les opérations CRUD `GET/POST/PATCH/DELETE` pour le journal, les alertes et les favoris sous `/api/journal`, `/api/alerts` et `/api/watchlist`. L'identifiant courant est envoyé via `X-User-ID`; cette version ne fournit pas encore d'authentification utilisateur. Les migrations ajoutent les métadonnées de catégorie aux favoris. L'interface conserve une copie `localStorage` jusqu'à la disponibilité de PostgreSQL, puis migre les listes locales vers l'utilisateur `local-user`.
 
 ## Vérification
 
@@ -41,19 +77,8 @@ npm run build
 cd backend && ../.venv/bin/python -m pytest
 ```
 
-## Couverture des données et limites
+## Fonctionnalités et limites
 
-À ce stade, **seul Binance Spot** est connecté, sur les crypto-actifs de la liste de suivi du projet. Les informations crypto sont des données de marché publiques et peuvent être indisponibles selon la région, le réseau ou le fournisseur; les erreurs restent visibles dans l'application. Forex, actions, indices, matières premières et taux n'ont pas encore de fournisseur : ils apparaissent sans prix réel. Aucun chiffre artificiel n'est affiché pour les remplacer. Binance Futures, flux WebSocket et fournisseurs alternatifs ne sont pas encore branchés.
+Le backend fournit SMA/EMA, RSI et ATR de Wilder, MACD, une analyse heuristique BUY/SELL/WAIT, un calculateur de risque paramétré et un backtest SMA 20/50 avec frais/slippage simplifiés. Le journal, les favoris et alertes de prix sont locaux au navigateur; les alertes sont évaluées à l'actualisation. Les données de backtest sont limitées aux chandeliers retournés par le fournisseur. Les valeurs de risque spécifiques aux contrats, pips, ticks et devises doivent être vérifiées et renseignées par l'utilisateur.
 
-Les valeurs 24 h et chandeliers comportent l'horodatage et la provenance retournés/associés au fournisseur. Les alertes navigateur ne sont évaluées qu'au rafraîchissement réussi de l'application. Journal, favoris et alertes sont enregistrés dans `localStorage` : ils ne sont ni synchronisés ni sauvegardés sur un serveur.
-
-Le backtest est limité aux chandeliers récents renvoyés par l'API publique; il ne dispose pas d'une plage historique sélectionnable, d'un portefeuille multi-actifs ou d'une validation hors échantillon. Les frais/slippage sont des paramètres simplifiés. Le modèle de risque utilise les multiplicateurs et conversions explicitement saisis : confirmer les unités (contrat, pip/tick, devise de compte) auprès du fournisseur.
-
-## Prochaines étapes de l'architecture
-
-1. Ajouter des adaptateurs officiels distincts pour les fournisseurs crypto, actions/Forex et matières premières; vérifier couverture, droit d'usage, latence, limitations et fuseaux avant affichage.
-2. Ajouter un stockage PostgreSQL avec SQLAlchemy/Alembic et une authentification avant de persister les données utilisateurs côté serveur.
-3. Étendre l'analyse (ADX, bandes, niveaux, volume), les filtres du scanner, alertes en arrière-plan, backtest configurable et tests de validation hors échantillon.
-4. Ajouter cache, WebSocket si autorisé par le fournisseur, observabilité, quotas et déploiement.
-
-Les variables configurables sans secrets se trouvent dans `.env.example`. Ne jamais placer de clés privées dans le frontend. Cette version ne possède pas de routes d'exécution ou de connexion de courtage.
+Les clés API sont lues côté backend; `.env.example` ne contient aucun secret. La disponibilité réseau de Binance, l'accès réel Twelve Data, ses tarifs/droits et les sources obligataires restent à vérifier dans un environnement configuré. Cette version ne possède ni authentification, ni WebSocket, ni stockage utilisateur actif en base, ni exécution de transactions.
