@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Assistant Trading - Analyse & Risque</title>
+  <script src="https://unpkg.com"></script>
+  <style>
+    body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 15px; }
+    .container { max-width: 1000px; margin: auto; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .card { background: #1e293b; padding: 12px; border-radius: 8px; border: 1px solid #334155; }
+    .card h3 { margin: 0 0 6px 0; font-size: 12px; color: #94a3b8; text-transform: uppercase; }
+    .value { font-size: 18px; font-weight: bold; }
+    .sub { font-size: 11px; color: #94a3b8; margin-top: 4px; display: block; }
+    .bull { color: #22c55e; }
+    .bear { color: #ef4444; }
+    .neutral { color: #eab308; }
+    .info { color: #38bdf8; }
+    #chart { height: 320px; width: 100%; border-radius: 8px; overflow: hidden; margin-bottom: 16px; }
+    .panel { background: #1e293b; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 16px; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+    .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 120px; }
+    .field label { font-size: 11px; color: #94a3b8; }
+    input, select, button { padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: white; font-size: 14px; }
+    button { background: #3b82f6; border: none; cursor: pointer; font-weight: bold; }
+    .disclaimer { font-size: 11px; color: #94a3b8; margin-top: 20px; border-top: 1px solid #334155; padding-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>🛡️ Assistant Trading & Risque</h2>
+
+    <div class="panel">
+      <div class="controls">
+        <div class="field">
+          <label>Paire</label>
+          <select id="symbol" onchange="loadData()">
+            <option value="BTCUSDT">BTC / USDT</option>
+            <option value="ETHUSDT">ETH / USDT</option>
+            <option value="SOLUSDT">SOL / USDT</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Temps</label>
+          <select id="interval" onchange="loadData()">
+            <option value="15m">15 Min</option>
+            <option value="1h">1 Heure</option>
+            <option value="4h">4 Heures</option>
+            <option value="1d" selected>1 Jour</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Capital ($)</label>
+          <input type="number" id="capital" value="500" min="10" step="any" oninput="recalculateRisk()" />
+        </div>
+        <div class="field">
+          <label>Risque (%)</label>
+          <input type="number" id="riskPct" value="2" min="0.5" max="10" step="0.5" oninput="recalculateRisk()" />
+        </div>
+        <div class="field">
+          <label>Ratio Gain/Risque</label>
+          <select id="rrRatio" onchange="recalculateRisk()">
+            <option value="1.5">1 : 1.5</option>
+            <option value="2" selected>1 : 2</option>
+            <option value="3">1 : 3</option>
+          </select>
+        </div>
+        <button onclick="loadData()">Actualiser</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Prix Actuel</h3>
+        <div id="price" class="value">--</div>
+        <span id="atrDisplay" class="sub">ATR(14) : --</span>
+      </div>
+      <div class="card">
+        <h3>RSI & Tendance</h3>
+        <div id="rsi" class="value">--</div>
+        <span id="trend" class="sub">--</span>
+      </div>
+      <div class="card">
+        <h3>Stop-Loss (1.5x ATR)</h3>
+        <div id="stopLoss" class="value bear">--</div>
+        <span id="slDistance" class="sub">--</span>
+      </div>
+      <div class="card">
+        <h3>Take-Profit</h3>
+        <div id="takeProfit" class="value bull">--</div>
+        <span id="tpDistance" class="sub">--</span>
+      </div>
+    </div>
+
+    <div class="panel" style="border-left: 4px solid #38bdf8;">
+      <h3 style="margin: 0 0 8px 0; font-size: 13px; color: #38bdf8;">📐 Plan de Positionnement</h3>
+      <div class="grid" style="margin-bottom: 0;">
+        <div>
+          <span class="sub">Perte max autorisée :</span>
+          <div id="maxLossUsd" class="value bear">--</div>
+        </div>
+        <div>
+          <span class="sub">Quantité à acheter :</span>
+          <div id="positionQty" class="value info">--</div>
+        </div>
+        <div>
+          <span class="sub">Montant à engager :</span>
+          <div id="positionUsd" class="value">--</div>
+        </div>
+        <div>
+          <span class="sub">Profit estimé :</span>
+          <div id="expectedProfit" class="value bull">--</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="chart"></div>
+
+    <div class="disclaimer">
+      <strong>Avertissement :</strong> Outil éducatif d'aide à la décision. Ne constitue pas un conseil financier.
+    </div>
+  </div>
+
+  <script>
+    let chart, candleSeries, sma20Series;
+    let currentPrice = 0, currentATR = 0;
+
+    function initChart() {
+      const container = document.getElementById('chart');
+      chart = LightweightCharts.createChart(container, {
+        layout: { background: { color: '#1e293b' }, textColor: '#cbd5e1' },
+        grid: { vertLines: { color: '#334155' }, horzLines: { color: '#334155' } },
+        timeScale: { timeVisible: true }
+      });
+      candleSeries = chart.addCandlestickSeries();
+      sma20Series = chart.addLineSeries({ color: '#38bdf8', lineWidth: 2 });
+    }
+
+    function calculateSMA(data, period) {
+      let sma = [];
+      for (let i = period - 1; i < data.length; i++) {
+        let sum = 0;
+        for (let j = 0; j < period; j++) sum += data[i - j].close;
+        sma.push({ time: data[i].time, value: sum / period });
+      }
+      return sma;
+    }
+
+    function calculateRSI(closes, period = 14) {
+      let gains = 0, losses = 0;
+      for (let i = 1; i <= period; i++) {
+        let diff = closes[i] - closes[i - 1];
+        if (diff >= 0) gains += diff; else losses -= diff;
+      }
+      let avgGain = gains / period, avgLoss = losses / period;
+      for (let i = period + 1; i < closes.length; i++) {
+        let diff = closes[i] - closes[i - 1];
+        avgGain = (avgGain * (period - 1) + (diff > 0 ? diff : 0)) / period;
+        avgLoss = (avgLoss * (period - 1) + (diff < 0 ? -diff : 0)) / period;
+      }
+      let rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+      return 100 - (100 / (1 + rs));
+    }
+
+    function calculateATR(candles, period = 14) {
+      let trList = [];
+      for (let i = 1; i < candles.length; i++) {
+        let h = candles[i].high, l = candles[i].low, pc = candles[i - 1].close;
+        trList.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
+      }
+      let atr = trList.slice(0, period).reduce((a, b) => a + b, 0) / period;
+      for (let i = period; i < trList.length; i++) {
+        atr = (atr * (period - 1) + trList[i]) / period;
+      }
+      return atr;
+    }
+
+    function recalculateRisk() {
+      if (currentPrice <= 0 || currentATR <= 0) return;
+      const capital = parseFloat(document.getElementById('capital').value) || 0;
+      const riskPct = parseFloat(document.getElementById('riskPct').value) || 0;
+      const rrRatio = parseFloat(document.getElementById('rrRatio').value) || 2;
+
+      const slDistance = currentATR * 1.5;
+      const stopLossPrice = Math.max(0, currentPrice - slDistance);
+      const tpDistance = slDistance * rrRatio;
+      const takeProfitPrice = currentPrice + tpDistance;
+
+      const maxLossUsd = capital * (riskPct / 100);
+      const qtyToBuy = slDistance > 0 ? (maxLossUsd / slDistance) : 0;
+      const totalPositionUsd = qtyToBuy * currentPrice;
+      const expectedProfitUsd = maxLossUsd * rrRatio;
+
+      document.getElementById('stopLoss').innerText = `$${stopLossPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+      document.getElementById('slDistance').innerText = `-$${slDistance.toFixed(2)} (-${((slDistance / currentPrice) * 100).toFixed(2)}%)`;
+      document.getElementById('takeProfit').innerText = `$${takeProfitPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+      document.getElementById('tpDistance').innerText = `+$${tpDistance.toFixed(2)} (+${((tpDistance / currentPrice) * 100).toFixed(2)}%)`;
+
+      document.getElementById('maxLossUsd').innerText = `-$${maxLossUsd.toFixed(2)}`;
+      document.getElementById('positionQty').innerText = `${qtyToBuy.toFixed(5)}`;
+      document.getElementById('positionUsd').innerText = `$${totalPositionUsd.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+      document.getElementById('expectedProfit').innerText = `+$${expectedProfitUsd.toFixed(2)}`;
+    }
+
+    async function loadData() {
+      const symbol = document.getElementById('symbol').value;
+      const interval = document.getElementById('interval').value;
+      const url = `https://binance.com{symbol}&interval=${interval}&limit=100`;
+
+      try {
+        const res = await fetch(url);
+        const raw = await res.json();
+        const candles = raw.map(d => ({
+          time: d[0] / 1000,
+          open: parseFloat(d[1]),
+          high: parseFloat(d[2]),
+          low: parseFloat(d[3]),
+          close: parseFloat(d[4])
+        }));
+
+        candleSeries.setData(candles);
+        const sma20 = calculateSMA(candles, 20);
+        const sma50 = calculateSMA(candles, 50);
+        sma20Series.setData(sma20);
+
+        const closes = candles.map(c => c.close);
+        currentPrice = closes[closes.length - 1];
+        currentATR = calculateATR(candles, 14);
+        const currentRSI = calculateRSI(closes, 14);
