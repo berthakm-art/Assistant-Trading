@@ -4,7 +4,7 @@ export type Candle = {
   high: number;
   low: number;
   close: number;
-  volume: number;
+  volume: number | null;
 };
 
 export type Market = {
@@ -12,13 +12,30 @@ export type Market = {
   name: string;
   market: string;
   asset_class: string;
-  provider: string | null;
-  data_status: "available" | "provider_required";
+  provider_id: string;
+  provider: string;
+  quote_currency: string | null;
+  instrument_type: string;
+  intervals: string[];
+  data_status: "CONNECTED" | "DISCONNECTED" | "DELAYED" | "ERROR";
+  source: string;
   timestamp: string | null;
   price: number | null;
   change_percent: number | null;
   volume: number | null;
+  quality_issues: string[];
 };
+
+export type ProviderDiagnostic = {
+  provider_id: string;
+  provider: string;
+  categories: string[];
+  status: "CONNECTED" | "DISCONNECTED" | "DELAYED" | "ERROR";
+  checked_at: string;
+  details: string;
+};
+
+export type StorageDiagnostic = { component: string; status: string; details: string };
 
 export type Analysis = {
   price: number;
@@ -37,7 +54,18 @@ export type Analysis = {
 export type AnalysisResponse = {
   symbol: string;
   interval: string;
+  provider: string;
+  provider_id: string;
+  source: string;
   candles: Candle[];
+  quality: {
+    status: "CONNECTED" | "DELAYED";
+    latest_timestamp: string;
+    age_seconds: number;
+    missing_bars: number | null;
+    missing_volumes: number;
+    issues: string[];
+  };
   analysis: Analysis;
 };
 
@@ -53,12 +81,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export const getMarkets = () => request<Market[]>("/api/markets");
+export const getMarkets = (search = "", category = "") => {
+  const params = new URLSearchParams();
+  if (search) params.set("search", search);
+  if (category && category !== "all") params.set("category", category);
+  const query = params.toString();
+  return request<Market[]>(`/api/markets${query ? `?${query}` : ""}`);
+};
 
-export const getAnalysis = (symbol: string, interval: string) =>
-  request<AnalysisResponse>(
-    `/api/analysis?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}`,
-  );
+export const getProviderDiagnostics = () =>
+  request<ProviderDiagnostic[]>("/api/providers/diagnostics");
+
+export const getStorageDiagnostic = () =>
+  request<StorageDiagnostic>("/api/storage/diagnostics");
+
+export const getAnalysis = (symbol: string, interval: string, providerId: string, category: string) => {
+  const params = new URLSearchParams({ symbol, interval, provider: providerId, category });
+  return request<AnalysisResponse>(`/api/analysis?${params.toString()}`);
+};
 
 export const calculateRisk = (input: Record<string, number | string | null>) =>
   request<RiskResult>("/api/risk/calculate", { method: "POST", body: JSON.stringify(input) });

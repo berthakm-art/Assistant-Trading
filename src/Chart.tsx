@@ -44,7 +44,7 @@ export default function Chart({ candles, sma20 }: Props) {
       priceLineVisible: false,
     });
     chart.priceScale("").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-    volumes.setData(candles.map((candle) => ({
+    volumes.setData(candles.filter((candle): candle is Candle & { volume: number } => candle.volume !== null).map((candle) => ({
       time: candle.time as UTCTimestamp,
       value: candle.volume,
       color: candle.close >= candle.open ? "#254d43" : "#58343a",
