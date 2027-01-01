@@ -52,12 +52,15 @@ class WatchlistItem(Base):
     __tablename__ = "watchlist_items"
     __table_args__ = (
         UniqueConstraint("user_id", "provider_id", "symbol", name="uq_watchlist_user_provider_symbol"),
+        Index("ix_watchlist_items_user_category", "user_id", "asset_class"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     provider_id: Mapped[str] = mapped_column(String(64), nullable=False)
     symbol: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(255))
+    asset_class: Mapped[str | None] = mapped_column(String(32))
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

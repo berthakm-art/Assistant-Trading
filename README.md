@@ -55,7 +55,20 @@ cd backend
 ../.venv/bin/alembic upgrade head
 ```
 
-La connexion et les migrations sont préparées; les écritures du journal, des alertes, des favoris et des paramètres utilisateur ne sont pas encore reliées à l'interface. Ces données restent dans `localStorage`, sans authentification ni synchronisation serveur.
+La connexion PostgreSQL, les migrations et les opérations CRUD du journal, des alertes et des favoris sont implémentées. L'interface conserve une copie locale de récupération et synchronise les données avec PostgreSQL lorsqu'il est connecté.
+Pour une instance locale avec Docker :
+
+```bash
+docker run --detach --name northstar-postgres \
+  -e POSTGRES_USER=northstar \
+  -e POSTGRES_PASSWORD=northstar-local \
+  -e POSTGRES_DB=northstar \
+  -p 5432:5432 postgres:16-alpine
+DATABASE_URL='postgresql+psycopg://northstar:northstar-local@127.0.0.1:5432/northstar' \
+  .venv/bin/alembic -c backend/alembic.ini upgrade head
+```
+
+Le backend expose les opérations CRUD `GET/POST/PATCH/DELETE` pour le journal, les alertes et les favoris sous `/api/journal`, `/api/alerts` et `/api/watchlist`. L'identifiant courant est envoyé via `X-User-ID`; cette version ne fournit pas encore d'authentification utilisateur. Les migrations ajoutent les métadonnées de catégorie aux favoris. L'interface conserve une copie `localStorage` jusqu'à la disponibilité de PostgreSQL, puis migre les listes locales vers l'utilisateur `local-user`.
 
 ## Vérification
 

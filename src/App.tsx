@@ -7,9 +7,10 @@ import {
 } from "lucide-react";
 import Chart from "./Chart";
 import {
-  AnalysisResponse, BacktestResult, calculateRisk, getAnalysis, getMarkets,
-  getProviderDiagnostics, getStorageDiagnostic, Market, ProviderDiagnostic, RiskResult,
-  runBacktest, StorageDiagnostic,
+  AnalysisResponse, BacktestResult, calculateRisk, createAlert, createJournal, createWatchlist,
+  getAnalysis, getMarkets, getProviderDiagnostics, getStorageDiagnostic, listAlerts, listJournal,
+  listWatchlist, Market, ProviderDiagnostic, RiskResult, runBacktest, StorageDiagnostic,
+  deleteAlert, deleteJournal, deleteWatchlist, updateAlert,
 } from "./api";
 
 type Page = "Dashboard" | "Markets" | "Trading Charts" | "Market Scanner" | "Technical Analysis" |
@@ -86,7 +87,11 @@ export default function App() {
         const quote = quoteBySymbol.get(alert.symbol) ?? (alert.symbol === symbol ? analysisData.analysis.price : undefined);
         if (alert.triggered || quote === undefined) return alert;
         const crossed = alert.condition === "above" ? quote >= alert.target : quote <= alert.target;
-        return crossed ? { ...alert, triggered: true } : alert;
+        if (!crossed) return alert;
+        if (storageDiagnostic?.status === "CONNECTED") {
+          void updateAlert(alert.id, { active: false, triggered_at: new Date().toISOString() }).catch(() => undefined);
+        }
+        return { ...alert, triggered: true };
       }));
       setError("");
     } else {
@@ -96,7 +101,7 @@ export default function App() {
       setError("Diagnostic fournisseur indisponible.");
     }
     setBusy(false);
-  }, [symbol, interval, providerId, assetClass]);
+  }, [symbol, interval, providerId, assetClass, storageDiagnostic?.status]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { marketsRef.current = markets; }, [markets]);
@@ -114,6 +119,85 @@ export default function App() {
   useEffect(() => { localStorage.setItem("northstar:favorites", JSON.stringify(favorites)); }, [favorites]);
   useEffect(() => { localStorage.setItem("northstar:journal", JSON.stringify(journal)); }, [journal]);
   useEffect(() => { localStorage.setItem("northstar:alerts", JSON.stringify(alerts)); }, [alerts]);
+
+  useEffect(() => {
+    if (storageDiagnostic?.status !== "CONNECTED") return;
+    let active = true;
+    void Promise.all([listJournal(), listAlerts(), listWatchlist()])
+      .then(async ([serverJournal, serverAlerts, serverWatchlist]) => {
+        if (!active) return;
+        if (serverJournal.length) {
+          setJournal(serverJournal.map((trade) => ({
+            id: trade.id,
+            symbol: trade.symbol,
+            side: trade.side,
+            entry: trade.entry_price,
+            exit: trade.exit_price,
+            stop: trade.stop_price,
+            target: trade.target_price,
+            quantity: trade.quantity,
+            fees: trade.fees,
+            reason: trade.reason ?? "",
+            date: trade.closed_at,
+          })));
+        }
+        if (serverAlerts.length) {
+          setAlerts(serverAlerts.map((alert) => ({
+            id: alert.id,
+            symbol: alert.symbol,
+            target: alert.target_price,
+            condition: alert.condition,
+            triggered: Boolean(alert.triggered_at),
+          })));
+        }
+        if (serverWatchlist.length) {
+          setFavorites(serverWatchlist.map((item) => `${item.provider_id}:${item.symbol}`));
+        }
+        if (!serverJournal.length) {
+          await Promise.all(journal.map((trade) => createJournal({
+            symbol: trade.symbol,
+            provider_id: "manual",
+            side: trade.side,
+            entry_price: trade.entry,
+            exit_price: trade.exit,
+            stop_price: trade.stop,
+            target_price: trade.target,
+            quantity: trade.quantity,
+            fees: trade.fees,
+            reason: trade.reason,
+            opened_at: null,
+            closed_at: trade.date,
+          }).catch(() => null)));
+        }
+        if (!serverAlerts.length) {
+          await Promise.all(alerts.map((alert) => createAlert({
+            symbol: alert.symbol,
+            provider_id: "manual",
+            condition: alert.condition,
+            target_price: alert.target,
+            active: !alert.triggered,
+          }).then((record) => ({ record, localId: alert.id })).catch(() => null)));
+        }
+        if (!serverWatchlist.length) {
+          await Promise.all(favorites.map((key) => {
+            const [providerId, ...symbolParts] = key.includes(":") ? key.split(":") : ["manual", key];
+            const symbol = symbolParts.join(":") || key;
+            const market = marketsRef.current.find((item) => item.symbol === symbol);
+            return createWatchlist({
+              symbol,
+              provider_id: providerId,
+              name: market?.name ?? null,
+              asset_class: market?.asset_class ?? null,
+            }).catch(() => null);
+          }));
+        }
+        setError((current) => current.includes("PostgreSQL") ? "" : current);
+      })
+      .catch(() => {
+        // Local storage remains the source of truth when PostgreSQL is unavailable.
+      });
+    return () => { active = false; };
+  }, [storageDiagnostic?.status]);
 
   const activeMarket = markets.find((market) => market.symbol === symbol && market.provider_id === providerId);
   const availableSymbols = [...new Set([...symbols, ...markets.filter((market) => market.provider_id === providerId).map((market) => market.symbol)])];
@@ -133,9 +217,25 @@ export default function App() {
   }
   function toggleFavorite(market: Market) {
     const key = `${market.provider_id}:${market.symbol}`;
-    setFavorites((items) => items.includes(key)
+    const isFavoriteItem = favorites.includes(key) || favorites.includes(market.symbol);
+    setFavorites((items) => isFavoriteItem
       ? items.filter((item) => item !== key && item !== market.symbol)
       : [...items.filter((item) => item !== market.symbol), key]);
+    if (isFavoriteItem) {
+      if (storageDiagnostic?.status === "CONNECTED") {
+        void listWatchlist().then((items) => {
+          const row = items.find((item) => item.provider_id === market.provider_id && item.symbol === market.symbol);
+          if (row) void deleteWatchlist(row.id);
+        }).catch(() => undefined);
+      }
+    } else if (storageDiagnostic?.status === "CONNECTED") {
+      void createWatchlist({
+        symbol: market.symbol,
+        provider_id: market.provider_id,
+        name: market.name,
+        asset_class: market.asset_class,
+      }).catch(() => undefined);
+    }
   }
   function selectInstrument(market: Market) {
     setSymbol(market.symbol);
@@ -179,17 +279,47 @@ export default function App() {
       return;
     }
     setFormError("");
-    setJournal((items) => [{
+    const trade = {
       id: crypto.randomUUID(), symbol: String(form.get("symbol")), side: String(form.get("side")) as "LONG" | "SHORT",
       entry, exit, stop, target, quantity, fees, reason: String(form.get("reason") || ""), date: new Date().toISOString(),
-    }, ...items]);
+    };
+    setJournal((items) => [trade, ...items]);
+    if (storageDiagnostic?.status === "CONNECTED") {
+      void createJournal({
+        symbol: trade.symbol,
+        provider_id: "manual",
+        side: trade.side,
+        entry_price: trade.entry,
+        exit_price: trade.exit,
+        stop_price: trade.stop,
+        target_price: trade.target,
+        quantity: trade.quantity,
+        fees: trade.fees,
+        reason: trade.reason,
+        opened_at: null,
+        closed_at: trade.date,
+      }).then((record) => setJournal((items) => items.map((item) => item.id === trade.id ? {
+        ...item,
+        id: record.id,
+      } : item))).catch(() => undefined);
+    }
     (document.getElementById("journal-form") as HTMLFormElement | null)?.reset();
   }
   function addAlert(form: FormData) {
     const target = Number(form.get("target"));
     if (!Number.isFinite(target) || target <= 0) { setFormError("Le prix d'alerte doit être positif."); return; }
     setFormError("");
-    setAlerts((items) => [{ id: crypto.randomUUID(), symbol: String(form.get("symbol")), target, condition: String(form.get("condition")) as "above" | "below", triggered: false }, ...items]);
+    const alert = { id: crypto.randomUUID(), symbol: String(form.get("symbol")), target, condition: String(form.get("condition")) as "above" | "below", triggered: false };
+    setAlerts((items) => [alert, ...items]);
+    if (storageDiagnostic?.status === "CONNECTED") {
+      void createAlert({
+        symbol: alert.symbol,
+        provider_id: "manual",
+        condition: alert.condition,
+        target_price: alert.target,
+        active: true,
+      }).then((record) => setAlerts((items) => items.map((item) => item.id === alert.id ? { ...item, id: record.id } : item))).catch(() => undefined);
+    }
     (document.getElementById("alert-form") as HTMLFormElement | null)?.reset();
   }
 
@@ -336,12 +466,12 @@ export default function App() {
         <label className="field-inline">Instrument<select name="symbol">{availableSymbols.map((item) => <option key={item}>{item}</option>)}</select></label><label className="field-inline">Sens<select name="side"><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select></label>
         <Field label="Entrée" name="entry" value="" min="0.00000001" step="any" /><Field label="Sortie" name="exit" value="" min="0.00000001" step="any" /><Field label="Stop-loss (facultatif)" name="stop" value="" min="0.00000001" step="any" required={false} /><Field label="Take-profit (facultatif)" name="target" value="" min="0.00000001" step="any" required={false} /><Field label="Quantité" name="quantity" value="" min="0.00000001" step="any" /><Field label="Frais totaux" name="fees" value="0" min="0" step="any" /><label className="field-inline span-all">Motif (facultatif)<input name="reason" maxLength={240} placeholder="Contexte ou raison de sortie" /></label>
       </div><button className="primary-btn" type="submit"><Plus size={16} /> Ajouter le trade clôturé</button>{formError && <p className="form-error">{formError}</p>}</form>
-      <section className="panel"><div className="panel-head"><h2>Historique</h2><span className={`data-chip ${netJournal >= 0 ? "positive" : "negative"}`}>Net cumulé {money(netJournal)}</span></div>{journal.length ? <div className="table-scroll"><table><thead><tr><th>Date</th><th>Instrument</th><th>Sens</th><th>Entrée → sortie</th><th>Stop / cible</th><th>Quantité</th><th>Résultat net</th><th>Motif</th><th /></tr></thead><tbody>{journal.map((trade) => { const result = (trade.side === "LONG" ? trade.exit - trade.entry : trade.entry - trade.exit) * trade.quantity - trade.fees; return <tr key={trade.id}><td>{new Date(trade.date).toLocaleDateString("fr-FR")}</td><td className="strong">{trade.symbol}</td><td>{trade.side}</td><td>{money(trade.entry)} → {money(trade.exit)}</td><td>{money(trade.stop)} / {money(trade.target)}</td><td>{money(trade.quantity, 6)}</td><td className={result >= 0 ? "positive" : "negative"}>{money(result)}</td><td>{trade.reason || "—"}</td><td><button className="icon-btn" aria-label="Supprimer le trade" onClick={() => setJournal((items) => items.filter((item) => item.id !== trade.id))}><X size={15} /></button></td></tr>; })}</tbody></table></div> : <EmptyState text="Aucun trade enregistré." />}</section></>;
+      <section className="panel"><div className="panel-head"><h2>Historique</h2><span className={`data-chip ${netJournal >= 0 ? "positive" : "negative"}`}>Net cumulé {money(netJournal)}</span></div>{journal.length ? <div className="table-scroll"><table><thead><tr><th>Date</th><th>Instrument</th><th>Sens</th><th>Entrée → sortie</th><th>Stop / cible</th><th>Quantité</th><th>Résultat net</th><th>Motif</th><th /></tr></thead><tbody>{journal.map((trade) => { const result = (trade.side === "LONG" ? trade.exit - trade.entry : trade.entry - trade.exit) * trade.quantity - trade.fees; return <tr key={trade.id}><td>{new Date(trade.date).toLocaleDateString("fr-FR")}</td><td className="strong">{trade.symbol}</td><td>{trade.side}</td><td>{money(trade.entry)} → {money(trade.exit)}</td><td>{money(trade.stop)} / {money(trade.target)}</td><td>{money(trade.quantity, 6)}</td><td className={result >= 0 ? "positive" : "negative"}>{money(result)}</td><td>{trade.reason || "—"}</td>      <td><button className="icon-btn" aria-label="Supprimer le trade" onClick={() => { setJournal((items) => items.filter((item) => item.id !== trade.id)); if (storageDiagnostic?.status === "CONNECTED") void deleteJournal(trade.id).catch(() => undefined); }}><X size={15} /></button></td></tr>; })}</tbody></table></div> : <EmptyState text="Aucun trade enregistré." />}</section></>;
   }
   function alertsPage() {
     return <>{pageTitle("PRICE MONITOR", "Alerts", "Alertes de prix évaluées lors de l'actualisation des cotations dans l'application.")}
       <form id="alert-form" className="panel form-panel" onSubmit={(event) => { event.preventDefault(); addAlert(new FormData(event.currentTarget)); }}><div className="form-grid"><label className="field-inline">Instrument<select name="symbol">{availableSymbols.map((item) => <option key={item}>{item}</option>)}</select></label><label className="field-inline">Condition<select name="condition"><option value="above">Prix supérieur ou égal</option><option value="below">Prix inférieur ou égal</option></select></label><Field label="Prix cible" name="target" value="" min="0.00000001" step="any" /></div><button className="primary-btn" type="submit"><Plus size={16} /> Créer l'alerte</button>{formError && <p className="form-error">{formError}</p>}</form>
-      <section className="panel"><div className="panel-head"><h2>Alertes enregistrées</h2><span className="data-chip">État local · navigateur</span></div>{alerts.length ? alerts.map((alert) => <div className="alert-row alert-list" key={alert.id}><span className={alert.triggered ? "alert-icon triggered" : "alert-icon"}><Bell size={14} /></span><span><b>{alert.symbol}</b><small>Prix {alert.condition === "above" ? "≥" : "≤"} {money(alert.target)}</small></span><i className={alert.triggered ? "status-triggered" : ""}>{alert.triggered ? "Déclenchée" : "En attente"}</i><button className="icon-btn" aria-label="Supprimer alerte" onClick={() => setAlerts((items) => items.filter((item) => item.id !== alert.id))}><X size={15} /></button></div>) : <EmptyState text="Aucune alerte configurée." />}</section><p className="section-note">Pas de notifications en arrière-plan ni par e-mail pour le moment; les seuils sont testés lors d'un rafraîchissement réussi de l'application.</p></>;
+      <section className="panel"><div className="panel-head"><h2>Alertes enregistrées</h2><span className="data-chip">{storageDiagnostic?.status === "CONNECTED" ? "PostgreSQL + navigateur" : "État local · navigateur"}</span></div>{alerts.length ? alerts.map((alert) => <div className="alert-row alert-list" key={alert.id}><span className={alert.triggered ? "alert-icon triggered" : "alert-icon"}><Bell size={14} /></span><span><b>{alert.symbol}</b><small>Prix {alert.condition === "above" ? "≥" : "≤"} {money(alert.target)}</small></span><i className={alert.triggered ? "status-triggered" : ""}>{alert.triggered ? "Déclenchée" : "En attente"}</i><button className="icon-btn" aria-label="Supprimer alerte" onClick={() => { setAlerts((items) => items.filter((item) => item.id !== alert.id)); if (storageDiagnostic?.status === "CONNECTED") void deleteAlert(alert.id).catch(() => undefined); }}><X size={15} /></button></div>) : <EmptyState text="Aucune alerte configurée." />}</section><p className="section-note">Pas de notifications en arrière-plan ni par e-mail pour le moment; les seuils sont testés lors d'un rafraîchissement réussi de l'application.</p></>;
   }
   function portfolioPage() {
     return <>{pageTitle("ACCOUNT OVERVIEW", "Portfolio", "Vue agrégée du journal local. Aucun compte de courtage n'est connecté.")}

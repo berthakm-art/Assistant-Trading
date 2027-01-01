@@ -136,3 +136,69 @@ export const runBacktest = (
     method: "POST",
     body: JSON.stringify({ candles, fast, slow, fee_percent: 0.1, slippage_percent: 0.05 }),
   });
+
+export type JournalTradeRecord = {
+  id: string;
+  symbol: string;
+  provider_id: string;
+  side: "LONG" | "SHORT";
+  entry_price: number;
+  exit_price: number;
+  stop_price: number | null;
+  target_price: number | null;
+  quantity: number;
+  fees: number;
+  reason: string | null;
+  notes: string | null;
+  opened_at: string | null;
+  closed_at: string;
+};
+
+export type PriceAlertRecord = {
+  id: string;
+  symbol: string;
+  provider_id: string;
+  condition: "above" | "below";
+  target_price: number;
+  active: boolean;
+  triggered_at: string | null;
+  created_at: string;
+};
+
+export type WatchlistRecord = {
+  id: string;
+  symbol: string;
+  provider_id: string;
+  name: string | null;
+  asset_class: string | null;
+  added_at: string;
+};
+
+const persistenceHeaders = { "X-User-ID": "local-user" };
+
+export const listJournal = () =>
+  request<JournalTradeRecord[]>("/api/journal", { headers: persistenceHeaders });
+export const createJournal = (trade: Record<string, unknown>) =>
+  request<JournalTradeRecord>("/api/journal", { method: "POST", headers: persistenceHeaders, body: JSON.stringify(trade) });
+export const updateJournal = (id: string, patch: Record<string, unknown>) =>
+  request<JournalTradeRecord>(`/api/journal/${encodeURIComponent(id)}`, { method: "PATCH", headers: persistenceHeaders, body: JSON.stringify(patch) });
+export const deleteJournal = (id: string) =>
+  request<void>(`/api/journal/${encodeURIComponent(id)}`, { method: "DELETE", headers: persistenceHeaders });
+
+export const listAlerts = () =>
+  request<PriceAlertRecord[]>("/api/alerts", { headers: persistenceHeaders });
+export const createAlert = (alert: Record<string, unknown>) =>
+  request<PriceAlertRecord>("/api/alerts", { method: "POST", headers: persistenceHeaders, body: JSON.stringify(alert) });
+export const updateAlert = (id: string, patch: Record<string, unknown>) =>
+  request<PriceAlertRecord>(`/api/alerts/${encodeURIComponent(id)}`, { method: "PATCH", headers: persistenceHeaders, body: JSON.stringify(patch) });
+export const deleteAlert = (id: string) =>
+  request<void>(`/api/alerts/${encodeURIComponent(id)}`, { method: "DELETE", headers: persistenceHeaders });
+
+export const listWatchlist = (category = "") => {
+  const query = category ? `?category=${encodeURIComponent(category)}` : "";
+  return request<WatchlistRecord[]>(`/api/watchlist${query}`, { headers: persistenceHeaders });
+};
+export const createWatchlist = (item: Record<string, unknown>) =>
+  request<WatchlistRecord>("/api/watchlist", { method: "POST", headers: persistenceHeaders, body: JSON.stringify(item) });
+export const deleteWatchlist = (id: string) =>
+  request<void>(`/api/watchlist/${encodeURIComponent(id)}`, { method: "DELETE", headers: persistenceHeaders });
